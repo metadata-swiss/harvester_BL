@@ -236,7 +236,7 @@ class HarvesterBL(CommonI14YAPI):
         except (ValueError, TypeError):
             return None
 
-    def _process_one_dataset(self, dataset, all_existing_map, yesterday):
+    def _process_one_dataset(self, dataset, all_existing_map, yesterday, reimport_existing=False):
         identifier = dataset["identifiers"][0]
 
         print(f"\nProcessing dataset: {identifier}")
@@ -247,7 +247,7 @@ class HarvesterBL(CommonI14YAPI):
         created_date = self.parse_date(dataset.get("issued", dataset.get("modified")))
 
         is_new_dataset = identifier not in all_existing_map.keys()
-        is_updated_dataset = UPDATE_ALL or modified_date and modified_date > yesterday
+        is_updated_dataset = reimport_existing or modified_date and modified_date > yesterday
 
         existing_dataset_id = all_existing_map[identifier] if identifier in all_existing_map.keys() else None
 
@@ -305,7 +305,7 @@ class HarvesterBL(CommonI14YAPI):
 
         return {"status": "deleted", "identifier": identifier, "dataset_id": dataset_id}
 
-    def harvest(self):
+    def harvest(self, reimport_existing=UPDATE_ALL):
         utc_plus_1 = datetime.timezone(datetime.timedelta(hours=1))
         now_utc_plus_1 = datetime.datetime.now(utc_plus_1)
         yesterday = now_utc_plus_1 - datetime.timedelta(days=1)
@@ -322,6 +322,13 @@ class HarvesterBL(CommonI14YAPI):
         all_existing_datasets = self.get_all_existing_datasets(self.organization)
         all_existing_datasets_identifier_id_map = self.get_all_identifier_id_map(all_existing_datasets)
 
+        if reimport_existing:
+            datasets = [
+                dataset for dataset in datasets
+                if dataset["identifiers"][0] in all_existing_datasets_identifier_id_map
+            ]
+            print(f"Reimporting {len(datasets)} existing datasets; creation and deletion are disabled.")
+
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
             futures = {
                 executor.submit(
@@ -329,6 +336,7 @@ class HarvesterBL(CommonI14YAPI):
                     dataset,
                     all_existing_datasets_identifier_id_map,
                     yesterday,
+                    reimport_existing,
                 ): dataset["identifiers"][0]
                 for dataset in datasets
             }
@@ -349,7 +357,8 @@ class HarvesterBL(CommonI14YAPI):
                 if status in dataset_status_identifier_id_map and dataset_id:
                     dataset_status_identifier_id_map[status][identifier] = dataset_id
 
-        datasets_to_delete = set(all_existing_datasets_identifier_id_map.keys()) - current_source_identifiers
+        datasets_to_delete = (set() if reimport_existing else
+                              set(all_existing_datasets_identifier_id_map.keys()) - current_source_identifiers)
 
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
             delete_futures = {
@@ -410,5 +419,5 @@ if __name__ == "__main__":
     harvester.harvest()
 
     import_structures = os.environ.get("IMPORT_STRUCTURES", "false") == "true"
-    if import_structures:
+    if import_structures and not UPDATE_ALL:
         StructureImporter.execute(api_params)
